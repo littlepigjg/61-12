@@ -1,0 +1,38 @@
+{
+  "groups": [
+    {
+      "id": "grp_a53fe979529f",
+      "name": "流行音乐",
+      "description": "流行金曲分类",
+      "parentId": null,
+      "order": 0,
+      "expanded": true,
+      "channelIds": [
+        "pop"
+      ],
+      "children": []
+    },
+    {
+      "id": "grp_c065cd155b6b",
+      "name": "古典音乐",
+      "description": "古典音乐分类",
+      "parentId": null,
+      "order": 1,
+      "expanded": true,
+      "channelIds": [
+        "classic"
+      ]
+    },
+    {
+      "id": "grp_aa577848d8a6",
+      "name": "电子音乐",
+      "description": "电子音乐分类",
+      "parentId": null,
+      "order": 2,
+      "expanded": true,
+      "channelIds": [
+        "electronic"
+      ]
+    }
+  ]
+}

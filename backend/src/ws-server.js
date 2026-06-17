@@ -1,9 +1,10 @@
 const WebSocket = require('ws');
 
 class WebSocketServer {
-  constructor(port, channelManager, ffmpegAvailable = false) {
+  constructor(port, channelManager, ffmpegAvailable = false, groupManager = null) {
     this.port = port;
     this.channelManager = channelManager;
+    this.groupManager = groupManager;
     this.ffmpegAvailable = ffmpegAvailable;
     this.wss = null;
     this.clients = new Map();
@@ -37,6 +38,10 @@ class WebSocketServer {
 
             case 'getStatus':
               this.sendChannelStatus(ws, data.channelId || clientChannel);
+              break;
+
+            case 'getGroups':
+              this.sendGroupsTree(ws);
               break;
           }
         } catch (e) {
@@ -89,7 +94,81 @@ class WebSocketServer {
       });
     });
 
+    if (this.groupManager) {
+      this.groupManager.on('groupsChanged', () => {
+        this.broadcastGroupsUpdate();
+      });
+      this.groupManager.on('groupCreated', (group) => {
+        this.broadcastAll({
+          type: 'groupCreated',
+          group
+        });
+      });
+      this.groupManager.on('groupUpdated', (group) => {
+        this.broadcastAll({
+          type: 'groupUpdated',
+          group
+        });
+      });
+      this.groupManager.on('groupDeleted', (groupId) => {
+        this.broadcastAll({
+          type: 'groupDeleted',
+          groupId
+        });
+      });
+      this.groupManager.on('channelAddedToGroup', (data) => {
+        this.broadcastAll({
+          type: 'channelAddedToGroup',
+          ...data
+        });
+      });
+      this.groupManager.on('channelRemovedFromGroup', (data) => {
+        this.broadcastAll({
+          type: 'channelRemovedFromGroup',
+          ...data
+        });
+      });
+      this.groupManager.on('channelGroupsChanged', (data) => {
+        this.broadcastAll({
+          type: 'channelGroupsChanged',
+          ...data
+        });
+      });
+      this.groupManager.on('groupExpandedChanged', (data) => {
+        this.broadcastAll({
+          type: 'groupExpandedChanged',
+          ...data
+        });
+      });
+      this.groupManager.on('groupReordered', (data) => {
+        this.broadcastAll({
+          type: 'groupReordered',
+          ...data
+        });
+      });
+    }
+
     console.log(`WebSocket server running on port ${this.port}`);
+  }
+
+  sendGroupsTree(ws) {
+    if (!this.groupManager) return;
+    const channels = this.channelManager.getAllChannels();
+    const tree = this.groupManager.getTreeWithChannels(channels);
+    ws.send(JSON.stringify({
+      type: 'groupsTree',
+      tree
+    }));
+  }
+
+  broadcastGroupsUpdate() {
+    if (!this.groupManager) return;
+    const channels = this.channelManager.getAllChannels();
+    const tree = this.groupManager.getTreeWithChannels(channels);
+    this.broadcastAll({
+      type: 'groupsUpdate',
+      tree
+    });
   }
 
   handleControl(ws, data) {

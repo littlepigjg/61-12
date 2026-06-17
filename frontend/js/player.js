@@ -15,6 +15,7 @@ class RadioPlayer {
     this._heartbeatTimer = null;
     this._pageHidden = false;
     this._isPlaying = false;
+    this.groupsTree = [];
 
     this.audio.volume = this.localVolume;
 
@@ -24,7 +25,8 @@ class RadioPlayer {
   async init() {
     await this.loadSystemConfig();
     this.notifyLeave();
-    await this.loadChannels();
+    this.connectGlobalWebSocket();
+    await this.loadGroupsTree();
     this.bindEvents();
   }
 
@@ -35,6 +37,60 @@ class RadioPlayer {
       this.ffmpegAvailable = config.ffmpegAvailable;
     } catch (err) {
       this.ffmpegAvailable = false;
+    }
+  }
+
+  connectGlobalWebSocket() {
+    this.groupsWs = new WebSocket(CONFIG.WS_URL);
+
+    this.groupsWs.onopen = () => {
+      this.groupsWs.send(JSON.stringify({
+        action: 'getGroups'
+      }));
+    };
+
+    this.groupsWs.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      this.handleGroupsMessage(data);
+    };
+
+    this.groupsWs.onclose = () => {
+      setTimeout(() => this.connectGlobalWebSocket(), 3000);
+    };
+
+    this.groupsWs.onerror = (err) => {
+      console.error('Groups WebSocket error:', err);
+    };
+  }
+
+  handleGroupsMessage(data) {
+    switch (data.type) {
+      case 'groupsTree':
+      case 'groupsUpdate':
+        this.groupsTree = data.tree || [];
+        this.renderGroupsTree();
+        break;
+      case 'groupCreated':
+      case 'groupUpdated':
+      case 'groupDeleted':
+      case 'channelAddedToGroup':
+      case 'channelRemovedFromGroup':
+      case 'channelGroupsChanged':
+      case 'groupExpandedChanged':
+      case 'groupReordered':
+        this.loadGroupsTree();
+        break;
+    }
+  }
+
+  async loadGroupsTree() {
+    try {
+      const response = await fetch(`${CONFIG.API_BASE}/api/groups/tree`);
+      this.groupsTree = await response.json();
+      this.renderGroupsTree();
+    } catch (err) {
+      console.error('Failed to load groups tree:', err);
+      this.loadChannels();
     }
   }
 
@@ -49,11 +105,131 @@ class RadioPlayer {
     }
   }
 
+  renderGroupsTree() {
+    if (!this.groupsTree || this.groupsTree.length === 0) {
+      this.loadChannels();
+      return;
+    }
+    this.channelList.innerHTML = this.renderGroupNodes(this.groupsTree, 0);
+    this.bindGroupEvents();
+  }
+
+  renderGroupNodes(groups, depth) {
+    return groups.map(group => {
+      const hasChildren = group.children && group.children.length > 0;
+      const hasChannels = group.channels && group.channels.length > 0;
+      const isLeaf = !hasChildren && !hasChannels;
+      const expanded = group.expanded !== false;
+
+      const totalChannels = this.countGroupChannels(group);
+
+      let html = `
+        <div class="group-node" data-group-id="${group.id}">
+          <div class="group-header" style="padding-left: ${12 + depth * 16}px">
+            <span class="group-toggle ${expanded ? 'expanded' : ''} ${isLeaf ? 'leaf' : ''}" data-toggle="${group.id}">
+              ${isLeaf ? '•' : '▶'}
+            </span>
+            <span class="group-icon">${hasChildren ? '📁' : '📂'}</span>
+            <span class="group-title" title="${group.description || ''}">${this.escapeHtml(group.name)}</span>
+            <span class="group-count">${totalChannels}</span>
+          </div>
+      `;
+
+      if (hasChildren) {
+        html += `<div class="group-children ${expanded ? '' : 'collapsed'}" data-children="${group.id}">`;
+        html += this.renderGroupNodes(group.children, depth + 1);
+        html += `</div>`;
+      }
+
+      if (hasChannels) {
+        html += `<div class="group-channels ${expanded ? '' : 'collapsed'}" data-channels="${group.id}">`;
+        html += group.channels.map(ch => this.renderChannelItem(ch)).join('');
+        html += `</div>`;
+      }
+
+      html += `</div>`;
+      return html;
+    }).join('');
+  }
+
+  countGroupChannels(group) {
+    let count = group.channels ? group.channels.length : 0;
+    if (group.children) {
+      for (const child of group.children) {
+        count += this.countGroupChannels(child);
+      }
+    }
+    return count;
+  }
+
+  renderChannelItem(ch) {
+    return `
+      <div class="channel-item ${this.currentChannel === ch.id ? 'active' : ''}" data-id="${ch.id}">
+        <h3><span class="channel-status ${ch.isPlaying ? 'playing' : ''}"></span>${this.escapeHtml(ch.name)}</h3>
+        <p>${this.escapeHtml(ch.description || '')}</p>
+        <div class="channel-meta">
+          <span>👥 ${ch.listeners} 人在线</span>
+          <span>${ch.isPlaying ? '播放中' : '已停止'}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  bindGroupEvents() {
+    this.channelList.querySelectorAll('[data-toggle]').forEach(toggle => {
+      toggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const groupId = toggle.dataset.toggle;
+        this.toggleGroup(groupId);
+      });
+    });
+
+    this.channelList.querySelectorAll('.group-header').forEach(header => {
+      header.addEventListener('click', (e) => {
+        if (e.target.closest('[data-toggle]') || e.target.closest('.group-actions')) {
+          return;
+        }
+        const groupNode = header.closest('.group-node');
+        const groupId = groupNode?.dataset.groupId;
+        if (groupId) {
+          this.toggleGroup(groupId);
+        }
+      });
+    });
+
+    this.channelList.querySelectorAll('.channel-item').forEach(item => {
+      item.addEventListener('click', () => {
+        const channelId = item.dataset.id;
+        this.selectChannel(channelId);
+      });
+    });
+  }
+
+  async toggleGroup(groupId) {
+    const childrenEl = this.channelList.querySelector(`[data-children="${groupId}"]`);
+    const channelsEl = this.channelList.querySelector(`[data-channels="${groupId}"]`);
+    const toggleEl = this.channelList.querySelector(`[data-toggle="${groupId}"]`);
+
+    const willExpand = childrenEl?.classList.contains('collapsed') || channelsEl?.classList.contains('collapsed');
+
+    if (childrenEl) childrenEl.classList.toggle('collapsed');
+    if (channelsEl) channelsEl.classList.toggle('collapsed');
+    if (toggleEl) toggleEl.classList.toggle('expanded', willExpand);
+
+    try {
+      await fetch(`${CONFIG.API_BASE}/api/groups/${groupId}/expanded`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expanded: willExpand })
+      });
+    } catch (e) {}
+  }
+
   renderChannels(channels) {
     this.channelList.innerHTML = channels.map(ch => `
       <div class="channel-item ${this.currentChannel === ch.id ? 'active' : ''}" data-id="${ch.id}">
-        <h3><span class="channel-status ${ch.isPlaying ? 'playing' : ''}"></span>${ch.name}</h3>
-        <p>${ch.description}</p>
+        <h3><span class="channel-status ${ch.isPlaying ? 'playing' : ''}"></span>${this.escapeHtml(ch.name)}</h3>
+        <p>${this.escapeHtml(ch.description || '')}</p>
         <div class="channel-meta">
           <span>👥 ${ch.listeners} 人在线</span>
           <span>${ch.isPlaying ? '播放中' : '已停止'}</span>
@@ -83,7 +259,7 @@ class RadioPlayer {
     this.currentChannel = channelId;
     this.connectWebSocket(channelId);
     this.updatePlayerUI(channelId);
-    this.loadChannels();
+    this.renderGroupsTree();
   }
 
   connectWebSocket(channelId) {
@@ -126,7 +302,7 @@ class RadioPlayer {
         break;
       case 'listenersChange':
         this.updateListeners(data.listeners);
-        this.loadChannels();
+        this.renderGroupsTree();
         break;
       case 'volumeChange':
         this.serverVolume = data.volume;
@@ -246,6 +422,13 @@ class RadioPlayer {
       clearInterval(this._heartbeatTimer);
       this._heartbeatTimer = null;
     }
+  }
+
+  escapeHtml(text) {
+    if (!text) return '';
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
   }
 
   bindEvents() {

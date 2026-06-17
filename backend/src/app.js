@@ -7,6 +7,7 @@ const config = require('../config.json');
 const ChannelManager = require('./channel-manager');
 const AudioStreamer = require('./audio-streamer');
 const WebSocketServer = require('./ws-server');
+const GroupManager = require('./group-manager');
 
 let ffmpegAvailable = false;
 try {
@@ -61,9 +62,16 @@ app.use(express.static(frontendPath));
 const channelManager = new ChannelManager(config);
 channelManager.init();
 
+const groupConfig = {
+  ...config,
+  groupDataFile: path.join(__dirname, '../groups.json')
+};
+const groupManager = new GroupManager(groupConfig);
+groupManager.init();
+
 const audioStreamer = new AudioStreamer(channelManager);
 
-const wsServer = new WebSocketServer(config.wsPort, channelManager, ffmpegAvailable);
+const wsServer = new WebSocketServer(config.wsPort, channelManager, ffmpegAvailable, groupManager);
 wsServer.start();
 
 app.get('/api/channels', (req, res) => {
@@ -234,6 +242,112 @@ app.get('/api/config', (req, res) => {
     port: config.port,
     wsPort: config.wsPort
   });
+});
+
+app.get('/api/groups', (req, res) => {
+  const groups = groupManager.getAllGroups();
+  res.json(groups);
+});
+
+app.get('/api/groups/flat', (req, res) => {
+  const groups = groupManager.getFlatGroups();
+  res.json(groups);
+});
+
+app.get('/api/groups/tree', (req, res) => {
+  const channels = channelManager.getAllChannels();
+  const tree = groupManager.getTreeWithChannels(channels);
+  res.json(tree);
+});
+
+app.get('/api/groups/:groupId', (req, res) => {
+  const group = groupManager.getGroup(req.params.groupId);
+  if (!group) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json(group);
+});
+
+app.post('/api/groups', (req, res) => {
+  const { name, description, parentId, order, expanded, channelIds } = req.body || {};
+  if (!name) {
+    return res.status(400).json({ error: 'Group name is required' });
+  }
+  const newGroup = groupManager.createGroup({
+    name, description, parentId, order, expanded, channelIds
+  });
+  res.status(201).json(newGroup);
+});
+
+app.put('/api/groups/:groupId', (req, res) => {
+  const { name, description, parentId, order, expanded, channelIds } = req.body || {};
+  const updated = groupManager.updateGroup(req.params.groupId, {
+    name, description, parentId, order, expanded, channelIds
+  });
+  if (!updated) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json(updated);
+});
+
+app.delete('/api/groups/:groupId', (req, res) => {
+  const { deleteChildren } = req.query;
+  const success = groupManager.deleteGroup(req.params.groupId, deleteChildren === 'true');
+  if (!success) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json({ success: true });
+});
+
+app.get('/api/channels/:channelId/groups', (req, res) => {
+  const groupIds = groupManager.getGroupsForChannel(req.params.channelId);
+  res.json(groupIds);
+});
+
+app.post('/api/groups/:groupId/channels/:channelId', (req, res) => {
+  const success = groupManager.addChannelToGroup(req.params.channelId, req.params.groupId);
+  if (!success) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json({ success: true });
+});
+
+app.delete('/api/groups/:groupId/channels/:channelId', (req, res) => {
+  const success = groupManager.removeChannelFromGroup(req.params.channelId, req.params.groupId);
+  if (!success) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json({ success: true });
+});
+
+app.put('/api/channels/:channelId/groups', (req, res) => {
+  const { groupIds } = req.body || {};
+  if (!Array.isArray(groupIds)) {
+    return res.status(400).json({ error: 'groupIds must be an array' });
+  }
+  const success = groupManager.moveChannelToGroups(req.params.channelId, groupIds);
+  res.json({ success });
+});
+
+app.post('/api/groups/:groupId/expanded', (req, res) => {
+  const { expanded } = req.body || {};
+  const success = groupManager.setGroupExpanded(req.params.groupId, expanded);
+  if (!success) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/groups/:groupId/reorder', (req, res) => {
+  const { order, parentId } = req.body || {};
+  if (order === undefined) {
+    return res.status(400).json({ error: 'Order is required' });
+  }
+  const success = groupManager.reorderGroup(req.params.groupId, order, parentId);
+  if (!success) {
+    return res.status(404).json({ error: 'Group not found' });
+  }
+  res.json({ success: true });
 });
 
 app.listen(config.port, () => {
